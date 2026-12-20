@@ -220,3 +220,7 @@ details and known limitations.
 For a beginner-friendly explanation of every current feature, the concept
 behind it, and what each idea teaches, read
 [`docs/FEATURES_AND_CONCEPTS.md`](docs/FEATURES_AND_CONCEPTS.md).
+
+For a complete step-by-step setup, manual feature tests, automated test
+instructions, and a beginner-to-advanced system-design glossary, read
+[`docs/SETUP_AND_SYSTEM_DESIGN_GUIDE.md`](docs/SETUP_AND_SYSTEM_DESIGN_GUIDE.md).
