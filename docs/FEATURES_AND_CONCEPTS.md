@@ -291,6 +291,217 @@ See [`learning-guide.md`](learning-guide.md) for the detailed build order and
 design tradeoffs, and [`architecture.md`](architecture.md) for the current
 system shape and known limitations.
 
+## Where a feature lives and how the files connect
+
+The links below point directly to the code on GitHub, including the line range
+for the relevant function or class. If you have cloned the project, you can
+also find those same paths in your editor. Line numbers can change when code
+is updated, so the file and function names are the best clues if a link ever
+points a few lines away.
+
+### The application's starting point
+
+When the server starts, [`app/main.py` lines 1–12](../app/main.py#L1-L12)
+creates the FastAPI application and connects the health, authentication, user,
+and product route groups. A **router** is a collection of related web
+addresses; connecting it makes those addresses available to clients.
+
+```text
+app/main.py
+  ├── health.router    -> /health/live and /health/ready
+  ├── auth.router      -> /api/v1/auth/...
+  ├── users.router     -> /api/v1/users/...
+  └── products.router  -> /api/v1/products/...
+```
+
+### Account registration: input to database
+
+```text
+POST /api/v1/auth/register
+  -> UserCreate checks the email and password
+  -> register() hashes the password
+  -> User model describes the new database row
+  -> get_db() supplies a database session
+  -> database saves the row and enforces unique email
+  -> UserRead returns safe profile fields (not the password hash)
+```
+
+- [`app/schemas.py` lines 7–27](../app/schemas.py#L7-L27) defines the
+  registration input (`UserCreate`) and safe user response (`UserRead`).
+- [`app/api/routes/auth.py` lines 42–54](../app/api/routes/auth.py#L42-L54)
+  receives the request, calls password hashing, saves the new `User`, and
+  turns a duplicate email into HTTP 409.
+- [`app/core/security.py` lines 14–15](../app/core/security.py#L14-L15)
+  turns the password into a one-way hash.
+- [`app/models.py` lines 14–27](../app/models.py#L14-L27) describes the user
+  table, including its unique email and password-hash columns.
+- [`app/db.py` lines 14–30](../app/db.py#L14-L30) creates the database
+  connection and provides the session used by the route.
+- [`migrations/versions/0001_initial_schema.py` lines 18–31](../migrations/versions/0001_initial_schema.py#L18-L31)
+  creates the actual users table and its email indexes.
+
+### Login and token creation: password check to signed-in response
+
+```text
+POST /api/v1/auth/login
+  -> LoginRequest normalizes the email
+  -> login() loads the matching user and checks their password
+  -> _issue_pair() creates both credentials
+       ├── access token: signed JWT with a short expiry
+       └── refresh token: random value; only its hash is saved in the database
+  -> TokenPair shapes the response
+```
+
+- [`app/schemas.py` lines 30–48](../app/schemas.py#L30-L48) defines login
+  input and the pair of tokens returned by the API.
+- [`app/api/routes/auth.py` lines 58–70](../app/api/routes/auth.py#L58-L70)
+  checks the password and saves the refresh session.
+- [`app/api/routes/auth.py` lines 24–38](../app/api/routes/auth.py#L24-L38)
+  connects token creation to the database refresh-session record.
+- [`app/core/security.py` lines 18–48](../app/core/security.py#L18-L48)
+  checks password hashes and creates/decodes signed access tokens.
+- [`app/core/security.py` lines 51–60](../app/core/security.py#L51-L60)
+  creates random refresh values, hashes them, and calculates their expiry.
+- [`app/models.py` lines 30–41](../app/models.py#L30-L41) describes a
+  refresh session. The table stores the token hash, owner, expiry, and whether
+  it was revoked.
+
+### Refresh and logout: rotating or cancelling a session
+
+- [`app/schemas.py` lines 40–41](../app/schemas.py#L40-L41) checks the
+  refresh-token request body.
+- [`app/api/routes/auth.py` lines 74–107](../app/api/routes/auth.py#L74-L107)
+  finds the saved token hash, rejects expired or revoked sessions, atomically
+  revokes the old session, and creates a replacement.
+- [`app/api/routes/auth.py` lines 111–116](../app/api/routes/auth.py#L111-L116)
+  revokes a refresh session on logout.
+- The routes use the helpers in
+  [`app/core/security.py` lines 51–60](../app/core/security.py#L51-L60) and
+  store state using the
+  [`RefreshSession` model](../app/models.py#L30-L41).
+
+**How to follow the connection:** start at the route function, then follow its
+imports near the top of the file. The route calls security helpers, creates or
+updates a model, and uses the injected database session to save that change.
+
+### A protected profile request: token to user
+
+```text
+GET /api/v1/users/me with Authorization: Bearer <access-token>
+  -> users route asks FastAPI for get_current_user()
+  -> dependency verifies token signature and expiry
+  -> dependency loads the active user from the database
+  -> route returns UserRead, which omits private password data
+```
+
+- [`app/api/routes/users.py` lines 10–12](../app/api/routes/users.py#L10-L12)
+  declares the protected endpoint and asks for the current user.
+- [`app/api/dependencies.py` lines 15–39](../app/api/dependencies.py#L15-L39)
+  reads the bearer token, decodes it, checks the account is active, and looks
+  up the user.
+- [`app/core/security.py` lines 41–48](../app/core/security.py#L41-L48)
+  checks the JWT signature and expiry.
+- [`app/schemas.py` lines 20–27](../app/schemas.py#L20-L27) defines the
+  profile fields allowed in the response.
+
+FastAPI's `Depends(...)` connects these pieces: it runs the dependency before
+the route and passes the result into the route function.
+
+### Product browsing and product administration
+
+**Browsing flow**
+
+```text
+GET /api/v1/products?limit=20&offset=0&q=keyboard
+  -> list_products() validates query limits
+  -> SQL query filters active products, counts, sorts, and pages results
+  -> ProductPage/ProductRead shape the JSON response
+```
+
+- [`app/api/routes/products.py` lines 14–42](../app/api/routes/products.py#L14-L42)
+  handles product lists, search, pagination, and individual product reads.
+- [`app/schemas.py` lines 74–92](../app/schemas.py#L74-L92) defines the
+  product response and page wrapper.
+- [`app/models.py` lines 44–60](../app/models.py#L44-L60) defines product
+  columns, indexes, non-negative price/stock rules, and the version number.
+
+**Admin write flow**
+
+```text
+POST or PATCH /api/v1/products
+  -> ProductCreate/ProductUpdate checks request fields
+  -> require_role("admin") checks the caller
+  -> route inserts a product or updates the matching product version
+  -> database constraints protect SKU, price, and stock rules
+  -> response returns the saved product
+```
+
+- [`app/api/routes/products.py` lines 45–90](../app/api/routes/products.py#L45-L90)
+  contains create/update operations. The update only succeeds when the
+  submitted version still matches the database version.
+- [`app/api/dependencies.py` lines 42–48](../app/api/dependencies.py#L42-L48)
+  compares the signed-in user's role with the required role.
+- [`app/schemas.py` lines 51–71](../app/schemas.py#L51-L71) checks product
+  create/update input, including non-negative price and stock.
+- [`app/models.py` lines 44–60](../app/models.py#L44-L60) supplies the
+  database constraints and version field used by the update.
+- [`app/cli.py` lines 11–37](../app/cli.py#L11-L37) is the trusted terminal
+  command that creates or promotes an admin instead of allowing public
+  registration to do so.
+
+### Health checks and database setup
+
+- [`app/api/routes/health.py` lines 11–21](../app/api/routes/health.py#L11-L21)
+  implements the liveness and readiness endpoints. Readiness uses the same
+  database-session dependency as other routes.
+- [`app/db.py` lines 10–30](../app/db.py#L10-L30) defines SQLAlchemy's base
+  class, creates the engine, and provides request-scoped sessions.
+- [`app/core/config.py` lines 7–30](../app/core/config.py#L7-L30) reads
+  environment settings such as the database URL and token lifetimes.
+- [`migrations/versions/0001_initial_schema.py` lines 18–74](../migrations/versions/0001_initial_schema.py#L18-L74)
+  creates the three current tables: users, products, and refresh sessions.
+
+### Tests that prove the flows
+
+- [`tests/conftest.py` lines 13–28](../tests/conftest.py#L13-L28) prepares a
+  clean test database for each test and provides a helper for registering a
+  customer.
+- [`tests/test_auth.py` lines 6–24](../tests/test_auth.py#L6-L24) checks
+  registration, login, and the protected profile flow.
+- [`tests/test_auth.py` lines 27–57](../tests/test_auth.py#L27-L57) checks
+  refresh rotation, old-token reuse rejection, and logout revocation.
+- [`tests/test_auth.py` lines 60–71](../tests/test_auth.py#L60-L71) checks
+  duplicate registration and too-short passwords.
+- [`tests/test_catalog.py` lines 9–17](../tests/test_catalog.py#L9-L17)
+  checks health endpoints and product pagination.
+- [`tests/test_catalog.py` lines 20–37](../tests/test_catalog.py#L20-L37)
+  checks that a customer cannot write products.
+- [`tests/test_catalog.py` lines 40–82](../tests/test_catalog.py#L40-L82)
+  checks admin writes, stale product versions, and null update rejection.
+
+## How to read a feature from start to finish
+
+Pick an API endpoint and follow this order:
+
+1. Find the route function in `app/api/routes/`. This is where the web request
+   arrives.
+2. Look at its parameters for `Depends(...)`. These are helpers FastAPI runs,
+   such as getting a database session or checking the signed-in user.
+3. Find the request and response types in `app/schemas.py`. These say what
+   data is accepted and returned.
+4. Follow calls to `app/core/` for reusable security or configuration logic.
+5. Follow the SQLAlchemy model in `app/models.py` to see what is stored.
+6. Look at the corresponding migration to see how the database table is
+   created.
+7. Find the matching test in `tests/` to see how the behavior is verified.
+
+For example, to understand login completely, follow
+[`login()`](../app/api/routes/auth.py#L58-L70) to
+[`_issue_pair()`](../app/api/routes/auth.py#L24-L38), then into the token
+helpers in [`security.py`](../app/core/security.py#L14-L60), the
+[`RefreshSession` model](../app/models.py#L30-L41), and the login tests in
+[`test_auth.py`](../tests/test_auth.py#L6-L24).
+
 ## Beginner learning path
 
 1. Start the project using the main README.
