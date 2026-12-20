@@ -216,3 +216,7 @@ and which system-design idea it teaches.
 
 See [`docs/architecture.md`](docs/architecture.md) for the current technical
 details and known limitations.
+
+For a beginner-friendly explanation of every current feature, the concept
+behind it, and what each idea teaches, read
+[`docs/FEATURES_AND_CONCEPTS.md`](docs/FEATURES_AND_CONCEPTS.md).
